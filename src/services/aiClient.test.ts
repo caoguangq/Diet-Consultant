@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
-  AiError, buildAnthropicBody, buildOpenAIBody, chatCompletionsUrl, extractSseEvents, messagesUrl, requestUrl, sendChat, splitDataUrl, testConnection, toAnthropicMessages, toOpenAIMessages, withTimeout,
+  AiError, buildAnthropicBody, buildOpenAIBody, chatCompletionsUrl, extractSseEvents, isCommandCodeProvider, messagesUrl, newSessionId, requestUrl, sendChat, splitDataUrl, testConnection, toAnthropicMessages, toOpenAIMessages, withTimeout,
 } from './aiClient'
 import type { ChatMessage, ProviderConfig } from '../types'
 
@@ -341,5 +341,72 @@ describe('Anthropic 官方请求头', () => {
     expect(init.headers['anthropic-version']).toBe('2023-06-01')
     expect(init.headers['anthropic-dangerous-direct-browser-access']).toBe('true')
     expect(init.headers.Authorization).toBeUndefined()
+  })
+})
+
+describe('Command Code 会话请求头', () => {
+  const sseOk = 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
+
+  it('isCommandCodeProvider 按 host 判断', () => {
+    expect(isCommandCodeProvider({ baseUrl: 'https://api.commandcode.ai/provider/v1' })).toBe(true)
+    expect(isCommandCodeProvider({ baseUrl: 'https://foo.commandcode.ai/v1' })).toBe(true)
+    expect(isCommandCodeProvider({ baseUrl: 'https://api.deepseek.com/v1' })).toBe(false)
+    expect(isCommandCodeProvider({ baseUrl: 'not a url' })).toBe(false)
+  })
+
+  it('newSessionId 生成非空可打印 ASCII 且不重复', () => {
+    const a = newSessionId()
+    const b = newSessionId()
+    expect(a.length).toBeGreaterThan(0)
+    expect(a.length).toBeLessThanOrEqual(256)
+    expect(/^[\x20-\x7e]+$/.test(a)).toBe(true)
+    expect(a).not.toBe(b)
+  })
+
+  it('sendChat 透传 sessionId；不传或空白时自动生成新值', async () => {
+    const fetchMock = vi.fn(async () => sseResponse(sseOk))
+    vi.stubGlobal('fetch', fetchMock)
+    await sendChat({ provider, system: 's', messages: [{ role: 'user', text: 'hi', time: 1 }], sessionId: 'sess-1' })
+    expect((fetchMock.mock.calls[0] as any)[1].headers['CommandCode-Session-Id']).toBe('sess-1')
+
+    await sendChat({ provider, system: 's', messages: [{ role: 'user', text: 'hi', time: 1 }] })
+    const h1 = (fetchMock.mock.calls[1] as any)[1].headers['CommandCode-Session-Id']
+    await sendChat({ provider, system: 's', messages: [{ role: 'user', text: 'hi', time: 1 }], sessionId: '   ' })
+    const h2 = (fetchMock.mock.calls[2] as any)[1].headers['CommandCode-Session-Id']
+    expect(h1).toBeTruthy()
+    expect(h2).toBeTruthy()
+    expect(h1.trim()).toBe(h1)
+    expect(h2).not.toBe(h1)
+  })
+
+  it('testConnection 也带会话头，且两次互不相同', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await testConnection(provider)
+    await testConnection(provider)
+    const h1 = (fetchMock.mock.calls[0] as any)[1].headers['CommandCode-Session-Id']
+    const h2 = (fetchMock.mock.calls[1] as any)[1].headers['CommandCode-Session-Id']
+    expect(h1).toBeTruthy()
+    expect(h2).toBeTruthy()
+    expect(h1).not.toBe(h2)
+  })
+
+  it('非 Command Code 服务商不发送该头', async () => {
+    const fetchMock = vi.fn(async () => sseResponse('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'))
+    vi.stubGlobal('fetch', fetchMock)
+    const deepseek: ProviderConfig = { ...provider, baseUrl: 'https://api.deepseek.com/v1', apiFormat: 'openai' }
+    await sendChat({ provider: deepseek, system: 's', messages: [{ role: 'user', text: 'hi', time: 1 }], sessionId: 'sess-1' })
+    const headers = (fetchMock.mock.calls[0] as any)[1].headers
+    expect(headers['CommandCode-Session-Id']).toBeUndefined()
+  })
+
+  it('用户 extraHeaders 显式同名头不被自动头覆盖', async () => {
+    const fetchMock = vi.fn(async () => sseResponse(sseOk))
+    vi.stubGlobal('fetch', fetchMock)
+    const custom: ProviderConfig = { ...provider, extraHeaders: { 'commandcode-session-id': 'mine' } }
+    await sendChat({ provider: custom, system: 's', messages: [{ role: 'user', text: 'hi', time: 1 }], sessionId: 'sess-1' })
+    const headers = (fetchMock.mock.calls[0] as any)[1].headers
+    expect(headers['commandcode-session-id']).toBe('mine')
+    expect(Object.keys(headers).filter((k) => k.toLowerCase() === 'commandcode-session-id')).toEqual(['commandcode-session-id'])
   })
 })

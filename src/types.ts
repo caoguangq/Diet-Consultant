@@ -106,4 +106,5 @@ export type ChatMessage = ChatUserMessage | ChatAssistantMessage
 export type ChatDoc = {
   id: 'current'
   messages: ChatMessage[]
+  sessionId?: string
 }

@@ -130,4 +130,39 @@ describe('ChatPage', () => {
       expect(msgs[msgs.length - 1].role).toBe('assistant')
     })
   })
+
+  it('Command Code 同一段对话复用 sessionId，清空后更换', async () => {
+    const provider = { ...PROVIDER, baseUrl: 'https://api.commandcode.ai/provider/v1' }
+    await saveProviders([provider])
+    const fetchMock = vi.fn(async () => sseResponse('收到。'))
+    vi.stubGlobal('fetch', fetchMock)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<ChatPage />)
+    await waitLoaded()
+    const ta = screen.getByPlaceholderText('说点什么…') as HTMLTextAreaElement
+    fireEvent.change(ta, { target: { value: '第一句' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(document.querySelectorAll('.assistant-bubble').length).toBe(1))
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    fireEvent.change(ta, { target: { value: '第二句' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const h1 = (fetchMock.mock.calls[0] as any)[1].headers['CommandCode-Session-Id']
+    const h2 = (fetchMock.mock.calls[1] as any)[1].headers['CommandCode-Session-Id']
+    expect(h1).toBeTruthy()
+    expect(h2).toBe(h1)
+    await waitFor(async () => {
+      const doc = await getOne<ChatDoc>('chat', 'current')
+      expect(doc?.sessionId).toBe(h1)
+    })
+    fireEvent.click(screen.getByRole('button', { name: '清空对话' }))
+    await waitFor(async () => {
+      const doc = await getOne<ChatDoc>('chat', 'current')
+      expect(doc?.messages).toEqual([])
+      expect(doc?.sessionId).toBeTruthy()
+      expect(doc?.sessionId).not.toBe(h1)
+    })
+    confirmSpy.mockRestore()
+  })
 })

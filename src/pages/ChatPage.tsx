@@ -5,7 +5,7 @@ import {
 } from '../services/recordService'
 import { getRulesText } from '../services/rulesService'
 import { buildSystemPrompt } from '../services/promptBuilder'
-import { sendChat } from '../services/aiClient'
+import { newSessionId, sendChat } from '../services/aiClient'
 import { parseReply } from '../services/replyParser'
 import { fileToCompressedDataUrl } from '../services/image'
 import { addDays, dateList, todayStr } from '../services/date'
@@ -40,6 +40,7 @@ export default function ChatPage() {
   const sendingRef = useRef(false)
   const messagesRef = useRef<ChatMessage[]>([])
   const loadedRef = useRef(false)
+  const sessionIdRef = useRef<string>(newSessionId())
   const persistTimerRef = useRef<number | null>(null)
   const confirmingRef = useRef<Set<number>>(new Set())
   const toastTimerRef = useRef<number | null>(null)
@@ -59,6 +60,7 @@ export default function ChatPage() {
       try {
         const doc = await getOne<ChatDoc>('chat', 'current')
         if (cancelled) return
+        if (doc?.sessionId) sessionIdRef.current = doc.sessionId
         const initial = doc?.messages ?? []
         messagesRef.current = initial
         setMessages(initial)
@@ -82,13 +84,13 @@ export default function ChatPage() {
         window.clearTimeout(persistTimerRef.current)
         persistTimerRef.current = null
       }
-      void put('chat', { id: 'current', messages } satisfies ChatDoc).catch(() => {})
+      void put('chat', { id: 'current', messages, sessionId: sessionIdRef.current } satisfies ChatDoc).catch(() => {})
       return
     }
     if (persistTimerRef.current != null) return
     persistTimerRef.current = window.setTimeout(() => {
       persistTimerRef.current = null
-      void put('chat', { id: 'current', messages: messagesRef.current } satisfies ChatDoc).catch(() => {})
+      void put('chat', { id: 'current', messages: messagesRef.current, sessionId: sessionIdRef.current } satisfies ChatDoc).catch(() => {})
     }, 800)
   }, [messages, loaded, sending])
 
@@ -113,7 +115,7 @@ export default function ChatPage() {
     }
     if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current)
     if (loadedRef.current) {
-      void put('chat', { id: 'current', messages: messagesRef.current } satisfies ChatDoc).catch(() => {})
+      void put('chat', { id: 'current', messages: messagesRef.current, sessionId: sessionIdRef.current } satisfies ChatDoc).catch(() => {})
     }
   }, [])
 
@@ -192,6 +194,7 @@ export default function ChatPage() {
           provider,
           system,
           messages: history.slice(-30),
+          sessionId: sessionIdRef.current,
           signal: controller.signal,
           onDelta: (delta) => {
             setMessages((prev) =>
@@ -297,8 +300,9 @@ export default function ChatPage() {
   async function clearChat() {
     if (!window.confirm('清空当前对话记录吗？（已入库的饮食/体重记录不受影响）')) return
     abortRef.current?.abort()
+    sessionIdRef.current = newSessionId()
     setMessages([])
-    await put('chat', { id: 'current', messages: [] })
+    await put('chat', { id: 'current', messages: [], sessionId: sessionIdRef.current })
   }
 
   const overKcal = summary.kcal > targets.kcalMax

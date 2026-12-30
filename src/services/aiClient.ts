@@ -66,6 +66,8 @@ export type SendOptions = {
   onDelta?: (text: string) => void
   onThinking?: (text: string) => void
   signal?: AbortSignal
+  /** Command Code 同一段对话复用同一值；不传或空白时自动生成新值 */
+  sessionId?: string
 }
 
 export function messagesUrl(baseUrl: string): string {
@@ -84,6 +86,21 @@ export function isAnthropicOfficial(baseUrl: string): boolean {
   } catch {
     return false
   }
+}
+
+export function isCommandCodeProvider(provider: Pick<ProviderConfig, 'baseUrl'>): boolean {
+  try {
+    const host = new URL(provider.baseUrl.trim()).hostname.toLowerCase()
+    return host === 'api.commandcode.ai' || host.endsWith('.commandcode.ai')
+  } catch {
+    return false
+  }
+}
+
+export function newSessionId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+  if (c?.randomUUID) return c.randomUUID()
+  return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
 }
 
 export function requestUrl(provider: ProviderConfig): string {
@@ -204,7 +221,7 @@ export function buildAnthropicBody(
 // 实测 chh 不带这个请求头也能正常响应。
 // Anthropic 官方接口：用 x-api-key，并带上官方要求的版本头与浏览器直连头。
 // OpenAI 格式接口：统一 Authorization Bearer。
-function headersFor(provider: ProviderConfig): Record<string, string> {
+function headersFor(provider: ProviderConfig, sessionId?: string): Record<string, string> {
   let base: Record<string, string>
   if (provider.apiFormat === 'openai') {
     base = { 'content-type': 'application/json', Authorization: `Bearer ${provider.apiKey}` }
@@ -218,7 +235,12 @@ function headersFor(provider: ProviderConfig): Record<string, string> {
   } else {
     base = { 'content-type': 'application/json', Authorization: `Bearer ${provider.apiKey}` }
   }
-  return { ...base, ...(provider.extraHeaders ?? {}) }
+  const extra = provider.extraHeaders ?? {}
+  const hasSessionHeader = Object.keys(extra).some((k) => k.toLowerCase() === 'commandcode-session-id')
+  if (isCommandCodeProvider(provider) && !hasSessionHeader) {
+    base['CommandCode-Session-Id'] = sessionId?.trim() || newSessionId()
+  }
+  return { ...base, ...extra }
 }
 
 export function extractSseEvents(buffer: string): { events: string[]; rest: string } {
@@ -286,7 +308,7 @@ async function requestStream(opts: SendOptions): Promise<string> {
   const { provider, system, messages, onDelta, onThinking, signal } = opts
   const res = await fetch(requestUrl(provider), {
     method: 'POST',
-    headers: headersFor(provider),
+    headers: headersFor(provider, opts.sessionId),
     signal,
     body: JSON.stringify(bodyFor(provider, system, messages, true)),
   })
@@ -321,7 +343,7 @@ async function requestNonStream(opts: SendOptions): Promise<string> {
   const { provider, system, messages, onDelta, onThinking, signal } = opts
   const res = await fetch(requestUrl(provider), {
     method: 'POST',
-    headers: headersFor(provider),
+    headers: headersFor(provider, opts.sessionId),
     signal,
     body: JSON.stringify(bodyFor(provider, system, messages, false)),
   })

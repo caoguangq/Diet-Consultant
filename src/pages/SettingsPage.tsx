@@ -3,18 +3,17 @@ import {
   DEFAULT_PROVIDERS, getActiveProviderId, getProfile, getProviders, getTargets, saveProfile, saveProviders, saveTargets,
   setActiveProviderId, uid,
 } from '../services/recordService'
-import { testConnection } from '../services/aiClient'
+import { isCommandCodeProvider, testConnection } from '../services/aiClient'
+import { fetchCommandCodeModels, formatForEndpoints, isModelSupported } from '../services/modelCatalog'
+import type { CatalogModel } from '../services/modelCatalog'
+import { PROVIDER_PRESETS, applyPreset, detectPreset, formatExtraHeaders, parseExtraHeaders } from '../services/providerPresets'
+import type { PresetKey } from '../services/providerPresets'
 import { calcBmr, calcTargets, calcTdee } from '../services/nutrition'
 import { exportBackup, importBackup, importRulesDoc } from '../services/transferService'
 import type { Profile, ProviderConfig, Targets } from '../types'
 import { todayStr } from '../services/date'
 
 const MODEL_SUGGESTIONS = ['deepseek/deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017', 'qwen3.8-max', 'claude-opus-5-5', 'deepseek-chat']
-
-const OFFICIAL_PRESETS: { label: string; patch: Partial<ProviderConfig> }[] = [
-  { label: 'Anthropic 官方', patch: { name: 'Claude 官方', apiFormat: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-opus-5-5' } },
-  { label: 'DeepSeek 官方', patch: { name: 'DeepSeek 官方', apiFormat: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' } },
-]
 
 export default function SettingsPage() {
   const [providers, setProviders] = useState<ProviderConfig[]>([])
@@ -23,6 +22,13 @@ export default function SettingsPage() {
   const [profile, setProfile] = useState<Profile | null>(null)
   const [editing, setEditing] = useState<ProviderConfig | null>(null)
   const [editingIsNew, setEditingIsNew] = useState(false)
+  const [preset, setPreset] = useState<PresetKey>('commandcode')
+  const [headersText, setHeadersText] = useState('')
+  const [headersError, setHeadersError] = useState('')
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const [modelOptions, setModelOptions] = useState<CatalogModel[]>([])
+  const [modelsMsg, setModelsMsg] = useState('')
+  const [modelsError, setModelsError] = useState('')
   const [testMsg, setTestMsg] = useState('')
   const [testing, setTesting] = useState(false)
   const [toast, setToast] = useState('')
@@ -55,16 +61,56 @@ export default function SettingsPage() {
     flash('已切换到该模型')
   }
 
+  function resetModelState() {
+    setModelOptions([])
+    setModelsMsg('')
+    setModelsError('')
+  }
+
   function startAdd() {
-    setEditing({ id: uid(), name: '', apiFormat: 'anthropic', baseUrl: 'https://api.commandcode.ai/provider/v1', apiKey: '', model: 'deepseek/deepseek-v4.1-flash' })
+    const blank: ProviderConfig = { id: uid(), name: '', apiFormat: 'anthropic', baseUrl: '', apiKey: '', model: '' }
+    setEditing(applyPreset(blank, 'commandcode'))
+    setPreset('commandcode')
     setEditingIsNew(true)
     setTestMsg('')
+    setHeadersText('')
+    setHeadersError('')
+    resetModelState()
   }
 
   function startEdit(p: ProviderConfig) {
     setEditing({ ...p })
     setEditingIsNew(false)
     setTestMsg('')
+    setPreset(detectPreset(p))
+    setHeadersText(formatExtraHeaders(p.extraHeaders))
+    setHeadersError('')
+    resetModelState()
+  }
+
+  function choosePreset(key: PresetKey) {
+    if (!editing) return
+    setPreset(key)
+    setEditing(applyPreset(editing, key))
+    setTestMsg('')
+    resetModelState()
+  }
+
+  function readHeaders(): Record<string, string> | undefined | null {
+    const { headers, error } = parseExtraHeaders(headersText)
+    if (error) {
+      setHeadersError(error)
+      return null
+    }
+    setHeadersError('')
+    return Object.keys(headers).length > 0 ? headers : undefined
+  }
+
+  function withHeaders(p: ProviderConfig, headers: Record<string, string> | undefined): ProviderConfig {
+    const next = { ...p }
+    if (headers) next.extraHeaders = headers
+    else delete next.extraHeaders
+    return next
   }
 
   async function saveEditing() {
@@ -72,11 +118,59 @@ export default function SettingsPage() {
     if (!editing.name.trim()) return flash('请填写名称')
     if (!editing.baseUrl.trim()) return flash('请填写接口地址')
     if (!editing.model.trim()) return flash('请填写模型名')
-    const next = editingIsNew ? [...providers, editing] : providers.map((p) => (p.id === editing.id ? editing : p))
+    const headers = readHeaders()
+    if (headers === null) return
+    const nextEditing = withHeaders(editing, headers)
+    const next = editingIsNew ? [...providers, nextEditing] : providers.map((p) => (p.id === nextEditing.id ? nextEditing : p))
     await saveProviders(next)
     setEditing(null)
+    setHeadersError('')
+    resetModelState()
     await reload()
     flash('已保存')
+  }
+
+  async function testEditing() {
+    if (!editing) return
+    const headers = readHeaders()
+    if (headers === null) return
+    setTesting(true)
+    setTestMsg('')
+    const r = await testConnection(withHeaders(editing, headers))
+    setTestMsg(r.message)
+    setTesting(false)
+  }
+
+  async function loadModels() {
+    if (!editing) return
+    const key = editing.apiKey.trim()
+    if (!key) {
+      flash('请先填写 API 密钥')
+      return
+    }
+    const headers = readHeaders()
+    if (headers === null) return
+    setFetchingModels(true)
+    setModelsMsg('')
+    setModelsError('')
+    setModelOptions([])
+    try {
+      const list = await fetchCommandCodeModels(editing.baseUrl, key, headers)
+      setModelOptions(list)
+      setModelsMsg(`已获取 ${list.length} 个模型`)
+    } catch (e) {
+      setModelsError(`获取模型列表失败：${e instanceof Error ? e.message : '未知错误'}`)
+    } finally {
+      setFetchingModels(false)
+    }
+  }
+
+  function chooseModel(id: string) {
+    if (!editing || !id) return
+    const m = modelOptions.find((x) => x.id === id)
+    if (!m || !isModelSupported(m.endpoints)) return
+    const fmt = formatForEndpoints(m.endpoints)
+    setEditing({ ...editing, model: id, ...(fmt ? { apiFormat: fmt } : {}) })
   }
 
   async function deleteProvider(p: ProviderConfig) {
@@ -212,6 +306,7 @@ export default function SettingsPage() {
   const suggested = profile ? calcTargets(profile, profile.currentWeightKg || 0) : null
   const defaultProvider = providers.find((p) => p.id === 'chh') ?? DEFAULT_PROVIDERS[0]
   const defaultReady = Boolean(defaultProvider.apiKey.trim())
+  const commandCodeEditing = editing ? isCommandCodeProvider(editing) : false
 
   return (
     <div>
@@ -268,18 +363,26 @@ export default function SettingsPage() {
           </div>
         ))}
         {testMsg && !editing && <p className="muted test-msg">{testMsg}</p>}
-        <button className="btn" onClick={startAdd}>＋ 新增 / 更换模型</button>
+        <button className="btn" onClick={startAdd}>＋ 新增模型</button>
 
         {editing && (
           <div className="edit-box">
             <h3 className="section-title">{editingIsNew ? '新增模型' : '编辑模型'}</h3>
             <div className="row wrap" style={{ marginBottom: 10 }}>
-              {OFFICIAL_PRESETS.map((pre) => (
-                <button key={pre.label} className="btn small" onClick={() => setEditing({ ...editing, ...pre.patch })}>
-                  填入{pre.label}
+              {PROVIDER_PRESETS.map((pre) => (
+                <button
+                  key={pre.key}
+                  type="button"
+                  className={preset === pre.key ? 'btn small btn-primary' : 'btn small'}
+                  onClick={() => choosePreset(pre.key)}
+                >
+                  {pre.label}
                 </button>
               ))}
             </div>
+            {commandCodeEditing && (
+              <p className="muted">自动附带 CommandCode-Session-Id 会话头；密钥可在 Command Code Studio 创建。</p>
+            )}
             <label className="field-label">名称<input className="input" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
             <label className="field-label">接口格式
               <select
@@ -298,10 +401,39 @@ export default function SettingsPage() {
             <datalist id="model-suggestions">
               {MODEL_SUGGESTIONS.map((m) => <option key={m} value={m} />)}
             </datalist>
+            {commandCodeEditing && (
+              <div style={{ marginTop: 8 }}>
+                <div className="row wrap">
+                  <button type="button" className="btn small" disabled={fetchingModels} onClick={() => void loadModels()}>
+                    {fetchingModels ? '获取中…' : '获取模型列表'}
+                  </button>
+                </div>
+                {modelsError && <p className="error-text">{modelsError}</p>}
+                {modelsMsg && <p className="muted test-msg">{modelsMsg}</p>}
+                {modelOptions.length > 0 && (
+                  <label className="field-label">选择模型
+                    <select aria-label="选择 Command Code 模型" value="" onChange={(e) => chooseModel(e.target.value)}>
+                      <option value="">从列表选择模型</option>
+                      {modelOptions.map((m) => {
+                        const ok = isModelSupported(m.endpoints)
+                        return <option key={m.id} value={m.id} disabled={!ok}>{ok ? m.id : `${m.id}（当前不支持此接口）`}</option>
+                      })}
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+            <details style={{ marginTop: 10 }}>
+              <summary className="muted">高级设置（自定义请求头）</summary>
+              <label className="field-label">自定义请求头
+                <textarea className="input" aria-label="自定义请求头" rows={3} placeholder="Name: value" value={headersText} onChange={(e) => setHeadersText(e.target.value)} />
+              </label>
+            </details>
+            {headersError && <p className="error-text">{headersError}</p>}
             {testMsg && <p className="muted test-msg">{testMsg}</p>}
             <div className="row" style={{ marginTop: 10 }}>
-              <button className="btn" disabled={testing} onClick={() => runTest(editing)}>测试</button>
-              <button className="btn grow" onClick={() => { setEditing(null); setTestMsg('') }}>取消</button>
+              <button className="btn" disabled={testing} onClick={() => void testEditing()}>测试</button>
+              <button className="btn grow" onClick={() => { setEditing(null); setTestMsg(''); setHeadersError('') }}>取消</button>
               <button className="btn btn-primary grow" onClick={saveEditing}>保存</button>
             </div>
           </div>
