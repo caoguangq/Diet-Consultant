@@ -1,4 +1,5 @@
 import type { Meal, MealType, Targets, Weight } from '../types'
+import { analyzeWeight } from './statsService'
 import type { DaySummary } from './statsService'
 import { weekdayZh } from './date'
 
@@ -8,6 +9,7 @@ export type PromptContext = {
   weights: Weight[]
   last7: DaySummary[]
   targets: Targets
+  targetWeightKg?: number
 }
 
 export const RECORD_INSTRUCTION = `## 记录写入约定（程序用，请严格遵守）
@@ -32,7 +34,7 @@ const MEAL_LABEL: Record<MealType, string> = {
 }
 
 export function buildSystemPrompt(rulesText: string, ctx: PromptContext): string {
-  const { today, todayMeals, weights, last7, targets } = ctx
+  const { today, todayMeals, weights, last7, targets, targetWeightKg } = ctx
   const kcal = todayMeals.reduce((s, m) => s + (m.kcal ?? 0), 0)
   const protein = todayMeals.reduce((s, m) => s + (m.protein ?? 0), 0)
 
@@ -55,14 +57,33 @@ export function buildSystemPrompt(rulesText: string, ctx: PromptContext): string
     })
     .join('\n')
 
-  const stdWeights = weights.filter((w) => w.standard)
+  const analysis = analyzeWeight(weights, today, targetWeightKg)
   let weightLine = '最近体重：暂无'
-  if (stdWeights.length > 0) {
-    const last = stdWeights[stdWeights.length - 1]
-    const prev = stdWeights.length > 1 ? stdWeights[stdWeights.length - 2] : null
+  if (analysis.latest) {
+    const last = analysis.latest
+    const prev = analysis.previous
     weightLine = `最近体重：${last.date} ${last.kg} kg（标准晨称）`
     if (prev) weightLine += `；前一次 ${prev.date} ${prev.kg} kg`
   }
+
+  const withUnit = (n: number | null, unit: string): string => {
+    if (n == null) return '暂无'
+    const text = n === 0 ? '0.00' : `${n > 0 ? '+' : ''}${n.toFixed(2)}`
+    return `${text} ${unit}`
+  }
+  const recent14Line = analysis.recent14.length > 0
+    ? analysis.recent14.map((w) => `${w.date} ${w.kg}kg`).join('；')
+    : '暂无'
+  const trendParts = [
+    `近 7 天 ${withUnit(analysis.change7, 'kg')}`,
+    `近 30 天 ${withUnit(analysis.change30, 'kg')}`,
+    `周均 ${withUnit(analysis.weeklyRate, 'kg/周')}`,
+  ]
+  if (targetWeightKg != null) {
+    trendParts.push(`距目标 ${withUnit(analysis.toTargetKg, 'kg')}（目标 ${targetWeightKg} kg）`)
+  }
+  const trendLine = trendParts.join('；')
+  const assessmentLine = analysis.status !== 'insufficient' ? `体重评估：${analysis.advice}\n` : ''
 
   const historyLine =
     last7.length > 0
@@ -80,6 +101,8 @@ ${RECORD_INSTRUCTION}
 今日已摄入：约 ${kcal} kcal / 蛋白 ${protein} g
 ${todayMeals.length === 0 ? '今日尚未记录任何餐次' : `今日餐次：\n${mealLines}`}
 ${weightLine}
-最近 7 天（日期 热量/蛋白）：${historyLine}
+近 14 天标准晨称：${recent14Line}
+体重趋势：${trendLine}
+${assessmentLine}最近 7 天（日期 热量/蛋白）：${historyLine}
 `
 }

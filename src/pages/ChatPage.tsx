@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import {
-  DEFAULT_TARGETS, getActiveProvider, getTargets, listAllMeals, listMealsByDate, listWeights, saveDraft,
+  DEFAULT_TARGETS, getActiveProvider, getProfile, getTargets, listAllMeals, listMealsByDate, listWeights, saveDraft,
 } from '../services/recordService'
 import { getRulesText } from '../services/rulesService'
 import { buildSystemPrompt } from '../services/promptBuilder'
@@ -183,10 +183,10 @@ export default function ChatPage() {
       abortRef.current = controller
       try {
         const today = todayStr()
-        const [rulesText, allMeals, weights] = await Promise.all([getRulesText(), listAllMeals(), listWeights()])
+        const [rulesText, allMeals, weights, profile] = await Promise.all([getRulesText(), listAllMeals(), listWeights(), getProfile()])
         const last7 = buildDaySummaries(allMeals, dateList(addDays(today, -6), today))
         const todayMeals = allMeals.filter((m) => m.date === today)
-        const system = buildSystemPrompt(rulesText, { today, todayMeals, weights, last7, targets })
+        const system = buildSystemPrompt(rulesText, { today, todayMeals, weights, last7, targets, targetWeightKg: profile.targetWeightKg })
 
         const raw = await sendChat({
           provider,
