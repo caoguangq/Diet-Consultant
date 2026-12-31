@@ -23,7 +23,7 @@ function fmtKg(n: number | null, unit: string): string {
 }
 
 export default function TrendsPage() {
-  const [range, setRange] = useState<14 | 30>(14)
+  const [range, setRange] = useState<7 | 14 | 30>(14)
   const [meals, setMeals] = useState<Meal[]>([])
   const [weights, setWeights] = useState<Weight[]>([])
   const [targets, setTargets] = useState<Targets>(DEFAULT_TARGETS)
@@ -174,6 +174,7 @@ export default function TrendsPage() {
       <h1 className="page-title">趋势</h1>
 
       <div className="row" style={{ marginBottom: 10 }}>
+        <button className={range === 7 ? 'btn btn-primary' : 'btn'} onClick={() => setRange(7)}>近 7 天</button>
         <button className={range === 14 ? 'btn btn-primary' : 'btn'} onClick={() => setRange(14)}>近 14 天</button>
         <button className={range === 30 ? 'btn btn-primary' : 'btn'} onClick={() => setRange(30)}>近 30 天</button>
       </div>

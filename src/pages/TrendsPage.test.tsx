@@ -270,3 +270,26 @@ describe('TrendsPage 体重分析', () => {
     expect(vi.mocked(sendChat)).not.toHaveBeenCalled()
   })
 })
+
+describe('TrendsPage 时间范围', () => {
+  it('切换近 7 天 / 近 30 天只显示范围内体重数据点', async () => {
+    const today = todayStr()
+    vi.mocked(recordService.listWeights).mockResolvedValue([
+      stdWeight(addDays(today, -10), 70.0),
+      stdWeight(addDays(today, -1), 69.2),
+    ])
+    const { container } = render(<TrendsPage />)
+    await screen.findByText(/近 7 天变化/)
+    expect((screen.getByRole('button', { name: '近 14 天' }) as HTMLButtonElement).className).toContain('btn-primary')
+    expect(container.querySelectorAll('circle').length).toBe(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '近 7 天' }))
+    expect((screen.getByRole('button', { name: '近 7 天' }) as HTMLButtonElement).className).toContain('btn-primary')
+    expect((screen.getByRole('button', { name: '近 14 天' }) as HTMLButtonElement).className).not.toContain('btn-primary')
+    expect(container.querySelectorAll('circle').length).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '近 30 天' }))
+    expect((screen.getByRole('button', { name: '近 30 天' }) as HTMLButtonElement).className).toContain('btn-primary')
+    expect(container.querySelectorAll('circle').length).toBe(2)
+  })
+})

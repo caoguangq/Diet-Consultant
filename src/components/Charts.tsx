@@ -24,7 +24,11 @@ export function WeightChart({
     points.length === 1 ? PAD.l + (W - PAD.l - PAD.r) / 2 : PAD.l + (i * (W - PAD.l - PAD.r)) / (points.length - 1)
   const y = (kg: number) => PAD.t + ((max - kg) / (max - min)) * (H - PAD.t - PAD.b)
   const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.kg).toFixed(1)}`).join(' ')
-  const ticks = [min, (min + max) / 2, max]
+  const ticks: number[] = []
+  const startTick = Math.round(min * 2)
+  const endTick = Math.round(max * 2)
+  for (let i = startTick; i <= endTick; i++) ticks.push(i / 2)
+  const labelEvery = ticks.length > 8 ? Math.ceil(ticks.length / 8) : 1
   const first = points[0].date.slice(5)
   const last = points[points.length - 1].date.slice(5)
 
@@ -33,7 +37,9 @@ export function WeightChart({
       {ticks.map((t, i) => (
         <g key={i}>
           <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke="var(--border)" strokeWidth="1" />
-          <text x={PAD.l - 5} y={y(t) + 3} textAnchor="end" fontSize="9" fill="var(--muted)">{t.toFixed(1)}</text>
+          {(ticks.length - 1 - i) % labelEvery === 0 && (
+            <text x={PAD.l - 5} y={y(t) + 3} textAnchor="end" fontSize="9" fill="var(--muted)">{t.toFixed(1)}</text>
+          )}
         </g>
       ))}
       {targetKg != null && (
